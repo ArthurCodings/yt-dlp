@@ -161,7 +161,7 @@ def test_migrate_legacy(tmp_path: Path):
                       'platform': 'Douyin', 'source': '语音识别', 'collected_at': '2026-11-21 00:14'},
                      {'key': 'Youtube:x', 'folder': 'Youtube/x', 'title': 'test'}])
     assert migrate_legacy(old, library, data, [KEY], log=lambda *_: None) == (1, 0)
-    note = library / '水球泡' / '成功唯一的燃料，是一段＂成功记忆＂.md'
+    note = library / '成功唯一的燃料，是一段＂成功记忆＂.md'
     assert note.is_file()
     text = note.read_text(encoding='utf-8')
     media = load_index(data)[0]['media']

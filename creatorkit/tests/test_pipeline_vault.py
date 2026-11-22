@@ -35,7 +35,7 @@ def test_video_goes_into_vault_and_dedup_survives_move(tmp_path: Path, monkeypat
     library, data = tmp_path / '素材库', tmp_path / 'data'
     with YoutubeDL({'quiet': True}) as probe:
         r = _pipeline(tmp_path, monkeypatch)._process_video(probe, dict(INFO), INFO['webpage_url'])
-    note = library / '水球泡' / '聊聊流量.md'
+    note = library / '聊聊流量.md'  # 博主只有这一篇：放根目录
     assert r.ok and r.note == note
     media = load_index(data)[0]['media']
     assert (assets_dir(note) / media).read_bytes() == b'video-False'
@@ -43,7 +43,7 @@ def test_video_goes_into_vault_and_dedup_survives_move(tmp_path: Path, monkeypat
     assert f'\n![]({media})\n\n# 视频原文\n' in text and '\r\n' not in text
     # 库里只有笔记、视频和索引；机器文件在 data_dir
     in_vault = sorted(p.relative_to(library).as_posix() for p in library.rglob('*') if p.is_file())
-    assert in_vault == [f'水球泡/assets/聊聊流量/{media}', '水球泡/聊聊流量.md', INDEX_MD]
+    assert in_vault == sorted([f'assets/聊聊流量/{media}', '聊聊流量.md', INDEX_MD])
     assert (data / 'Douyin' / INFO['id'] / 'meta.info.json').is_file()
     assert not list((data / 'Douyin' / INFO['id']).glob('video.*'))  # 视频已移进库里
 

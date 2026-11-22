@@ -269,7 +269,7 @@ class Pipeline:
 
         # ---- 写进 Obsidian 库：已有笔记（重新采集）就原地更新，保留“我的笔记”
         previous = find_in_index(self.data, key) or {}
-        note = scan_notes(self.root).get(key) or new_note_path(self.root, author_name(info), display_title(info))
+        note = scan_notes(self.root).get(key) or new_note_path(self.root, author_name(info), display_title(info), log=self.log)
         adir = assets_dir(note)
         old_text = note.read_text(encoding='utf-8') if note.is_file() else ''
         my_notes, usage = extract_my_notes(old_text), extract_usage(old_text)

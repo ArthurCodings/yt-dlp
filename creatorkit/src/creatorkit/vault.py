@@ -4,7 +4,9 @@
 
     素材库/
     ├── 索引.md
-    └── 博主名/
+    ├── 只采过一条的博主的视频标题.md       ← 博主只有一篇时直接放根目录
+    ├── assets/视频标题/file-时间戳.mp4
+    └── 博主名/                            ← 同一博主有两篇及以上才建文件夹
         ├── 视频标题.md                     ← 笔记，正文用 ![](file-时间戳.mp4) 只写文件名引用
         └── assets/视频标题/file-时间戳.mp4
 
@@ -26,7 +28,6 @@ _FULLWIDTH = str.maketrans({'"': '＂', ':': '：', '?': '？', '|': '｜', '*':
 _SPECIAL = re.compile(r'[#^\x00-\x1f]')
 ID_FIELD = 'ck_id'
 ASSETS = 'assets'
-UNKNOWN_AUTHOR = '未知博主'
 
 
 def safe_name(text: str, max_len: int = 60) -> str:
@@ -58,8 +59,8 @@ def find_vault_root(path: Path) -> Path | None:
     return None
 
 
-def read_note_id(md: Path) -> str | None:
-    """只读笔记开头的属性区，取 ck_id。"""
+def read_note_field(md: Path, field: str) -> str | None:
+    """只读笔记开头的属性区，取某个单行属性的值。"""
     try:
         with md.open(encoding='utf-8') as f:
             if f.readline().strip() != '---':
@@ -68,12 +69,16 @@ def read_note_id(md: Path) -> str | None:
                 line = f.readline()
                 if not line or line.strip() == '---':
                     return None
-                if line.startswith(f'{ID_FIELD}:'):
+                if line.startswith(f'{field}:'):
                     value = line.split(':', 1)[1].strip()
                     return value.strip('"').replace('\\"', '"') or None
     except (OSError, UnicodeDecodeError):
         return None
     return None
+
+
+def read_note_id(md: Path) -> str | None:
+    return read_note_field(md, ID_FIELD)
 
 
 def scan_notes(library: Path) -> dict[str, Path]:
@@ -91,9 +96,42 @@ def scan_notes(library: Path) -> dict[str, Path]:
     return found
 
 
-def new_note_path(library: Path, author: str | None, title: str, taken: set[Path] | None = None) -> Path:
-    """素材库/博主/标题.md；同名时加“ 2”“ 3”（与插件 duplicateNameSeparator 一致）。"""
-    folder = library / safe_name(author or UNKNOWN_AUTHOR, 40)
+def move_note(note: Path, folder: Path) -> Path | None:
+    """把笔记连同 assets/<笔记名>/ 一起移到 folder；目标已有同名文件时不动，返回 None。"""
+    dst, src_assets = folder / note.name, assets_dir(note)
+    dst_assets = folder / ASSETS / note.stem
+    if dst.exists() or (src_assets.is_dir() and dst_assets.exists()):
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    note.rename(dst)
+    if src_assets.is_dir():
+        dst_assets.parent.mkdir(parents=True, exist_ok=True)
+        src_assets.rename(dst_assets)
+    return dst
+
+
+def author_folder(library: Path, author: str | None, log=None) -> Path:
+    """新笔记该放在哪：博主已有文件夹就放进去；根目录里已有这位博主的笔记（第二篇来了），
+    先建文件夹把那篇连同附件挪进去；否则（第一篇、或不知道博主）放素材库根目录。"""
+    if not author:
+        return library
+    folder = library / safe_name(author, 40)
+    if folder.is_dir():
+        return folder
+    same = [p for p in sorted(library.glob('*.md')) if read_note_field(p, 'author') == author]
+    for p in same:
+        moved = move_note(p, folder)
+        if log:
+            log(f'  “{author}”有第二篇了，建文件夹并移入：{p.name}' if moved
+                else f'  “{author}”文件夹里已有同名笔记，{p.name} 留在原处')
+    return folder if same else library
+
+
+def new_note_path(library: Path, author: str | None, title: str, taken: set[Path] | None = None,
+                  log=None) -> Path:
+    """博主只有一篇时放素材库根目录，两篇起放 素材库/博主/（见 author_folder）；
+    同名时加“ 2”“ 3”（与插件 duplicateNameSeparator 一致）。"""
+    folder = author_folder(library, author, log)
     base = safe_name(title)
     taken = taken or set()
     n = 1

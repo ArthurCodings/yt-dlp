@@ -83,12 +83,25 @@ def test_vault_names(tmp_path: Path):
     assert attachment_name('.mp4', now=t) == 'file-20261122103012345.mp4'
     (tmp_path / 'file-20261122103012345.mp4').write_bytes(b'')
     assert attachment_name('mp4', tmp_path, now=t) == 'file-20261122103012346.mp4'
+    # 博主的第一篇放素材库根目录
     first = new_note_path(tmp_path, '水球泡', '聊聊流量')
-    assert first == tmp_path / '水球泡' / '聊聊流量.md'
-    first.parent.mkdir()
-    first.write_text('', encoding='utf-8')
-    assert new_note_path(tmp_path, '水球泡', '聊聊流量').name == '聊聊流量 2.md'
-    assert new_note_path(tmp_path, None, 'x').parent.name == '未知博主'
+    assert first == tmp_path / '聊聊流量.md'
+    first.write_text('---\nauthor: "水球泡"\n---\n', encoding='utf-8')
+    (tmp_path / 'assets' / '聊聊流量').mkdir(parents=True)
+    (tmp_path / 'assets' / '聊聊流量' / 'file-1.mp4').write_bytes(b'v')
+    (tmp_path / '别人的.md').write_text('---\nauthor: "别人"\n---\n', encoding='utf-8')
+    # 第二篇：建博主文件夹，第一篇连同附件挪进去，别的博主不受影响
+    logs = []
+    second = new_note_path(tmp_path, '水球泡', '成功记忆', log=logs.append)
+    assert second == tmp_path / '水球泡' / '成功记忆.md'
+    assert (tmp_path / '水球泡' / '聊聊流量.md').is_file() and not first.exists()
+    assert (tmp_path / '水球泡' / 'assets' / '聊聊流量' / 'file-1.mp4').is_file()
+    assert not (tmp_path / 'assets' / '聊聊流量').exists() and (tmp_path / '别人的.md').is_file()
+    assert logs and '聊聊流量.md' in logs[0]
+    # 已有文件夹就直接放进去；同名加“ 2”
+    second.write_text('', encoding='utf-8')
+    assert new_note_path(tmp_path, '水球泡', '成功记忆').name == '成功记忆 2.md'
+    assert new_note_path(tmp_path, None, 'x') == tmp_path / 'x.md'
     (tmp_path / '.obsidian').mkdir()
     assert find_vault_root(tmp_path / '水球泡') == tmp_path
 
