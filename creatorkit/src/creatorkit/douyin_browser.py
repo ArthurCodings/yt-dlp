@@ -56,8 +56,14 @@ def load_cookies_for_playwright(cookiefile: str | None, domain: str = 'douyin.co
     return cookies
 
 
+CAPTCHA_SELECTOR = '[id*="captcha"], [class*="captcha"], iframe[src*="verify"]'
+
+
 def fetch_aweme_detail(video_id: str, cookiefile: str | None, *, headless: bool = True,
-                       timeout: float = 45, log=print) -> dict:
+                       timeout: float = 45, log=print, profile_dir: str | Path | None = None,
+                       captcha_wait: float = 300) -> dict:
+    """profile_dir：浏览器资料目录。给了就复用同一份资料，手动完成过的验证会保留到下一次。
+    captcha_wait：可见窗口模式下遇到验证码时，等用户在窗口里完成验证的最长秒数。"""
     try:
         from playwright.sync_api import Error as PWError
         from playwright.sync_api import TimeoutError as PWTimeout
@@ -65,43 +71,66 @@ def fetch_aweme_detail(video_id: str, cookiefile: str | None, *, headless: bool 
     except ImportError as e:
         raise BrowserUnavailable('未安装浏览器组件，请运行：pip install -e "creatorkit[browser]"') from e
 
+    ctx_args = {'locale': 'zh-CN', 'viewport': {'width': 1366, 'height': 820}}
     with sync_playwright() as p:
-        browser = None
+        closer = ctx = None
         for kwargs in ({'channel': 'chrome'}, {'channel': 'msedge'}, {}):
             try:
-                browser = p.chromium.launch(headless=headless, **kwargs)
+                if profile_dir:
+                    Path(profile_dir).mkdir(parents=True, exist_ok=True)
+                    ctx = p.chromium.launch_persistent_context(str(profile_dir), headless=headless,
+                                                               **ctx_args, **kwargs)
+                    closer = ctx
+                else:
+                    browser = p.chromium.launch(headless=headless, **kwargs)
+                    ctx, closer = browser.new_context(**ctx_args), browser
                 break
             except PWError:
                 continue
-        if browser is None:
-            raise BrowserUnavailable('找不到可用的浏览器：请安装 Chrome，或运行 playwright install chromium')
+        if ctx is None:
+            raise BrowserUnavailable('找不到可用的浏览器：请安装 Chrome，或运行 playwright install chromium'
+                                     '（如果已经有一个采集窗口开着，先关掉它）')
         try:
-            ctx = browser.new_context(locale='zh-CN', viewport={'width': 1366, 'height': 820})
             ctx.add_cookies(load_cookies_for_playwright(cookiefile))
-            page = ctx.new_page()
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
             log(f'  用浏览器打开抖音页面（{"后台" if headless else "可见窗口"}）……')
 
             def is_detail(resp):
                 return DETAIL_API in resp.url and f'aweme_id={video_id}' in resp.url
 
-            try:
-                with page.expect_response(is_detail, timeout=timeout * 1000) as resp_info:
-                    page.goto(f'https://www.douyin.com/video/{video_id}', wait_until='domcontentloaded',
-                              timeout=timeout * 1000)
-                resp = resp_info.value
-                data = resp.json() if resp.ok else {}
-            except PWTimeout:
-                data = {}
-            except (PWError, ValueError):
-                data = {}
-            detail = (data or {}).get('aweme_detail')
-            if not detail:
-                captcha = page.locator('[id*="captcha"], [class*="captcha"], iframe[src*="verify"]').count() > 0
-                if captcha:
+            def open_page() -> dict:
+                try:
+                    with page.expect_response(is_detail, timeout=timeout * 1000) as resp_info:
+                        page.goto(f'https://www.douyin.com/video/{video_id}', wait_until='domcontentloaded',
+                                  timeout=timeout * 1000)
+                    resp = resp_info.value
+                    return (resp.json() if resp.ok else {}) or {}
+                except (PWTimeout, PWError, ValueError):
+                    return {}
+
+            def has_captcha() -> bool:
+                return page.locator(CAPTCHA_SELECTOR).count() > 0
+
+            data = open_page()
+            if not data.get('aweme_detail') and has_captcha():
+                if headless:
                     raise BrowserFetchError('抖音弹出了验证码。请加 --show-browser 重新运行，在弹出的窗口里手动完成验证')
+                log(f'  抖音弹出了验证码，请在浏览器窗口里完成验证（最多等 {int(captcha_wait // 60)} 分钟）……')
+                waited = 0.0
+                while has_captcha() and waited < captcha_wait:
+                    page.wait_for_timeout(2000)
+                    waited += 2
+                if has_captcha():
+                    raise BrowserFetchError('等待验证超时，验证码还在')
+                log('  验证完成，重新打开页面……')
+                data = open_page()
+            detail = data.get('aweme_detail')
+            if not detail:
+                if has_captcha():
+                    raise BrowserFetchError('抖音又弹出了验证码，请稍后再试')
                 if data.get('filter_detail') or data.get('status_code'):
                     raise BrowserFetchError(f'抖音返回：{data.get("filter_detail") or data.get("status_msg") or data}')
                 raise BrowserFetchError('没有拿到作品数据（作品可能已删除/私密，或 cookie 已过期，请重新导出 douyin.txt）')
             return detail
         finally:
-            browser.close()
+            closer.close()

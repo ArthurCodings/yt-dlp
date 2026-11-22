@@ -48,6 +48,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument('-c', '--config', help='配置文件路径')
     r.add_argument('-o', '--output', dest='output_dir', help='素材库目录')
 
+    m = sub.add_parser('migrate', help='把旧版素材库（每条一个文件夹的结构）迁到新结构；旧文件只复制不删除')
+    m.add_argument('old_root', help='旧素材库目录（里面有 library.jsonl）')
+    m.add_argument('--only', nargs='+', metavar='KEY', help='只迁这些条目，如 Douyin:7682768843856563519')
+    m.add_argument('-c', '--config', help='配置文件路径')
+    m.add_argument('-o', '--output', dest='output_dir', help='素材库目录')
+
     d = sub.add_parser('doctor', help='检查运行环境（ffmpeg、显卡、配置）')
     d.add_argument('-c', '--config', help='配置文件路径')
     return parser
@@ -74,7 +80,8 @@ def cmd_get(args) -> int:
         return 2
     from .pipeline import Pipeline
 
-    print(f'配置：{used or "内置默认值"} · 模式：{cfg.mode} · 素材库：{Path(cfg.output_dir).expanduser()}')
+    print(f'配置：{used or "内置默认值"} · 模式：{cfg.mode} · 素材库：{Path(cfg.output_dir).expanduser()}'
+          f' · 数据：{cfg.data_root()}')
     results = Pipeline(cfg, force=args.force).run(urls)
     ok = [r for r in results if r.ok]
     failed = [r for r in results if not r.ok]
@@ -108,7 +115,8 @@ def cmd_transcribe(args) -> int:
         Path(f'{stem}.txt').write_text(to_plain_text(segments), encoding='utf-8')
         info = {'title': path.stem, 'extractor_key': '本地文件'}
         Path(f'{stem}.md').write_text(
-            render_note(info, segments, f'语音识别（{cfg.model}，{lang}）', {'文件': path.name}), encoding='utf-8')
+            render_note(info, segments, f'语音识别（{cfg.model}，{lang}）', path.name),
+            encoding='utf-8', newline='\n')
         print(f'  ✓ {len(segments)} 句 → {stem}.srt / .txt / .md')
     return code
 
@@ -117,9 +125,23 @@ def cmd_rebuild(args) -> int:
     cfg, _ = load_config(args.config, {'output_dir': args.output_dir})
     from .rebuild import rebuild_library
     root = Path(cfg.output_dir).expanduser()
-    print(f'重新生成笔记：{root}')
-    done, missing = rebuild_library(root)
+    print(f'重新生成笔记：{root}（数据：{cfg.data_root()}）')
+    done, missing = rebuild_library(root, cfg.data_root())
     print(f'\n完成：{done} 条已更新，{missing} 条跳过')
+    return 0
+
+
+def cmd_migrate(args) -> int:
+    cfg, _ = load_config(args.config, {'output_dir': args.output_dir})
+    from .rebuild import migrate_legacy
+    old = Path(args.old_root).expanduser()
+    if not (old / 'library.jsonl').is_file():
+        print(f'✗ {old} 里没有 library.jsonl，不是旧版素材库', file=sys.stderr)
+        return 2
+    root = Path(cfg.output_dir).expanduser()
+    print(f'迁移：{old} → {root}（数据：{cfg.data_root()}）')
+    done, skipped = migrate_legacy(old, root, cfg.data_root(), args.only)
+    print(f'\n完成：迁入 {done} 条，跳过 {skipped} 条。旧素材库没有改动，确认无误后可以手动删除。')
     return 0
 
 
@@ -178,7 +200,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     args = build_parser().parse_args(argv)
     try:
-        return {'get': cmd_get, 'transcribe': cmd_transcribe, 'rebuild': cmd_rebuild, 'doctor': cmd_doctor}[args.command](args)
+        return {'get': cmd_get, 'transcribe': cmd_transcribe, 'rebuild': cmd_rebuild, 'migrate': cmd_migrate,
+                'doctor': cmd_doctor}[args.command](args)
     except (ValueError, FileNotFoundError) as e:
         print(f'错误：{e}', file=sys.stderr)
         return 2

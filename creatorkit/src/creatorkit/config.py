@@ -14,8 +14,10 @@ SCRIPTS = ('hans', 'hant', 'hk', 'keep')
 
 @dataclasses.dataclass
 class Config:
-    # 素材库根目录
-    output_dir: str = str(Path.home() / 'CreatorKit')
+    # 素材库根目录（笔记和视频，通常在 Obsidian 库里，如 .../MyMemoryHandbook/10 素材库）
+    output_dir: str = str(Path.home() / 'CreatorKit' / 'library')
+    # 机器数据目录（元数据、字幕、逐句数据、去重记录），放在库外；不填则为 ~/CreatorKit/data
+    data_dir: str | None = None
     # video: 下载视频；audio: 只要音频；text: 只要文字（需要转写时临时下载音频）
     mode: str = 'video'
     # auto: 没有可用字幕时才语音识别；always: 总是语音识别；never: 从不
@@ -34,7 +36,7 @@ class Config:
     video_max_height: int = 1080
     audio_format: str = 'm4a'     # m4a / mp3 / opus / best
     keep_audio: bool = False      # text 模式下转写完是否保留临时音频
-    write_thumbnail: bool = True
+    write_thumbnail: bool = False  # 封面不进笔记；打开后只保存在 data_dir
     # 网络 / 登录
     cookies_from_browser: str | None = None  # 如 firefox / chrome / edge
     cookies: str | None = None               # Netscape 格式 cookies.txt 路径
@@ -44,6 +46,9 @@ class Config:
     browser_headless: bool = True            # False 显示浏览器窗口（遇到验证码时手动完成）
     # 播放列表/频道一次最多处理多少条
     max_items: int | None = None
+
+    def data_root(self) -> Path:
+        return Path(self.data_dir).expanduser() if self.data_dir else Path.home() / 'CreatorKit' / 'data'
 
     def validate(self) -> None:
         for name, allowed in (('mode', MODES), ('asr', ASR_POLICIES), ('script', SCRIPTS)):

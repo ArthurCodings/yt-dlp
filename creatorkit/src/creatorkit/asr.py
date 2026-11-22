@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from .subtitles import Segment, format_clock, regroup_words
+from .subtitles import Segment, drop_hallucinations, format_clock, regroup_words
 
 _PROMPTS = {
     'hans': '以下是普通话内容的逐字稿，使用简体中文，并带有标点符号。',
@@ -95,11 +95,12 @@ class Transcriber:
 
         audio = decode_audio(str(media))
         duration = len(audio) / 16000
+        lang_prob = 1.0
         if not language:
             # 先判语种：中文才加提示词（提示词会让模型偏向中文，不能对外语用）
             _, probe = model.transcribe(audio, vad_filter=True)
-            language = probe.language
-            self.log(f'  检测到语言：{language}（置信度 {probe.language_probability:.0%}）')
+            language, lang_prob = probe.language, probe.language_probability
+            self.log(f'  检测到语言：{language}（置信度 {lang_prob:.0%}）')
         kwargs = {
             'language': language,
             'vad_filter': True,
@@ -128,4 +129,9 @@ class Transcriber:
                                  f'（{min(s.end / duration, 1):.0%}）')
                 sys.stderr.flush()
         sys.stderr.write('\n')
+        segments = drop_hallucinations(segments)
+        # 语种都判不准、又只认出一两句：基本是纯音乐，模型在乱猜
+        if lang_prob < 0.6 and sum(len(s.text) for s in segments) < 30:
+            self.log('  没有识别到清楚的人声（可能是纯音乐），不写原文')
+            segments = []
         return segments, language

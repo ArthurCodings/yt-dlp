@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from creatorkit.subtitles import (
-    Segment, choose_subtitle, normalize_lang, parse_json3, parse_srt_or_vtt, parse_subtitle_file,
+    Segment, choose_subtitle, drop_hallucinations, normalize_lang, parse_json3, parse_srt_or_vtt, parse_subtitle_file,
     parse_xml_timed, to_paragraphs, to_plain_text, to_srt,
 )
 
@@ -156,3 +156,18 @@ def test_paragraphs_split_long_text():
     paras = to_paragraphs(segs, max_chars=100)
     assert len(paras) > 3
     assert all(p.endswith('。') for _, p in paras)
+
+
+def test_drop_hallucinations():
+    segs = [
+        Segment(0, 1, '词曲，李宗盛。'),
+        Segment(1, 2, '操作非常简单，字幕志愿者，李宗盛。'),
+        Segment(2, 3, '欢迎给我留言，字幕，李宗盛。'),
+        Segment(3, 4, '请不吝点赞，订阅，转发，打赏支持明镜与点点栏目。'),
+        Segment(4, 5, '所以梭哈至始至终都无比的重要，明镜需要您的支持，欢迎订阅明镜。'),
+        Segment(5, 6, '我很喜欢李宗盛的歌。'),
+        Segment(6, 7, '谢谢大家观看。'),
+    ]
+    assert [s.text for s in drop_hallucinations(segs)] == [
+        '操作非常简单。', '欢迎给我留言。', '所以梭哈至始至终都无比的重要。', '我很喜欢李宗盛的歌。', '谢谢大家观看。',
+    ]

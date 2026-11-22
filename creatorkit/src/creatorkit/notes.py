@@ -1,10 +1,10 @@
-"""生成笔记（note.md）和素材库索引。
+"""生成笔记和素材库索引。
 
-笔记结构：
-    YAML 属性区（Obsidian / Typora 可识别，便于按平台、作者、标签筛选）
-    标题 + 信息卡片 + 封面
-    简介（话题标签单独提取）
-    全文（按章节或每约 3 分钟分节，小标题带时间）
+笔记结构（与 Obsidian 手帐库里已有的写法一致）：
+    YAML 属性区（标题、平台、博主、日期、链接、ck_id、用途……便于筛选；ck_id 用来认笔记，挪动、改名都不影响）
+    视频（![](file-时间戳.mp4)，只写文件名）
+    视频原文（按章节或每约 3 分钟分节）
+    简介（有实际内容时）
     我的笔记（重新生成时保留用户已写内容）
 """
 
@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 from .subtitles import Segment, format_clock, to_paragraphs
+from .vault import ID_FIELD
 
 PLATFORM_NAMES = {
     'Douyin': '抖音', 'TikTok': 'TikTok', 'BiliBili': 'B站', 'BiliBiliBangumi': 'B站', 'BilibiliSpaceVideo': 'B站',
@@ -25,7 +26,9 @@ PLATFORM_NAMES = {
 # 没有独立标题、标题就是文案的平台
 CAPTION_PLATFORMS = {'Douyin', 'TikTok', 'Kuaishou', 'Instagram', 'Twitter', 'XiaoHongShu', 'Weibo'}
 
-MY_NOTES_HEADING = '## 我的笔记'
+TRANSCRIPT_HEADING = '# 视频原文'
+MY_NOTES_HEADING = '# 我的笔记'
+USAGE_FIELD = '用途'
 MY_NOTES_TEMPLATE = '- **金句**：\n- **可以借鉴的点**：\n- **选题灵感**：\n'
 SECTION_SECONDS = 180
 
@@ -57,6 +60,11 @@ def extract_tags(info: dict) -> list[str]:
         if t and t not in tags:
             tags.append(t)
     return tags[:20]
+
+
+def author_name(info: dict) -> str | None:
+    """博主名：抖音的 uploader 是抖音号，昵称在 channel；其他平台 channel / uploader 都是显示名。"""
+    return info.get('channel') or info.get('artist') or info.get('uploader') or info.get('creator') or None
 
 
 def display_title(info: dict, max_len: int = 32) -> str:
@@ -137,11 +145,33 @@ def extract_my_notes(note_text: str) -> str | None:
     return body.rstrip() + '\n'
 
 
-def render_note(info: dict, segments: list[Segment], transcript_source: str, files: dict[str, str],
-                my_notes: str | None = None, collected_at: str | None = None) -> str:
+def extract_usage(note_text: str) -> str | None:
+    """取出属性区里用户填写的“用途”整段，原样返回（行内 [a, b] 或 Obsidian 的列表写法都行）；没填返回 None。"""
+    m = re.match(r'---\n(.*?)\n---\n', note_text.replace('\r\n', '\n'), re.S)
+    if not m:
+        return None
+    lines = m.group(1).split('\n')
+    for i, line in enumerate(lines):
+        if line.startswith(f'{USAGE_FIELD}:'):
+            block = [line]
+            for nxt in lines[i + 1:]:
+                if not nxt.startswith((' ', '\t', '-')):
+                    break
+                block.append(nxt)
+            text = '\n'.join(block).rstrip()
+            return None if re.fullmatch(rf'{USAGE_FIELD}:\s*(\[\s*\])?', text) else text
+    return None
+
+
+def render_note(info: dict, segments: list[Segment], transcript_source: str, media: str | None = None,
+                my_notes: str | None = None, collected_at: str | None = None, key: str | None = None,
+                usage: str | None = None) -> str:
+    """笔记格式（沿用库里已有的写法）：属性区 → 视频（只写文件名）→ 视频原文 → 简介 → 我的笔记。不放封面。
+
+    usage：旧笔记里用户填过的“用途”（extract_usage 的结果），重新生成时原样保留。"""
     title = display_title(info)
     platform = platform_name(info)
-    author = info.get('uploader') or info.get('channel') or info.get('creator')
+    author = author_name(info)
     date = _fmt_date(info.get('upload_date'))
     duration = format_clock(info['duration']) if info.get('duration') else None
     url = info.get('webpage_url') or info.get('original_url')
@@ -150,50 +180,39 @@ def render_note(info: dict, segments: list[Segment], transcript_source: str, fil
 
     out = _front_matter({
         'title': title, 'platform': platform, 'author': author, 'date': date, 'duration': duration,
-        'tags': tags, 'url': url, 'source': transcript_source, 'collected': collected_at,
+        'tags': tags, 'url': url, ID_FIELD: key, 'source': transcript_source, 'collected': collected_at,
     })
-    out += ['', f'# {title}', '']
-
-    meta = [f'**{platform}**']
-    if author:
-        meta.append(f'@{author}')
-    if date:
-        meta.append(date)
-    if duration:
-        meta.append(f'⏱ {duration}')
-    links = ([f'[▶ 原视频]({url})'] if url else []) + [
-        f'[{label}](<{name}>)' for label, name in files.items() if label != '封面']
-    out.append('> ' + ' · '.join(meta) + '  ')
-    if links:
-        out.append('> ' + ' · '.join(links))
+    out.insert(-1, usage or f'{USAGE_FIELD}: []')  # 用途：个人成长 / 给周周 / 文案素材……自己填
     out.append('')
-    if cover := files.get('封面'):
-        out += [f'<img src="{cover}" width="220">', '']
+    if media:
+        out += [f'![]({media})', '']
 
-    desc = _description_block(info, title)
-    if desc or tags:
-        out += ['## 简介', '']
-        if desc:
-            out += [*desc, '']
-        if tags:
-            out += ['🏷 ' + ' '.join(f'`#{t}`' for t in tags), '']
-
-    out += ['## 全文', '']
+    out += [TRANSCRIPT_HEADING, '']
     if segments:
         out += [f'*文字来源：{transcript_source}*', '']
-        for start, chapter, paras in _sections(segments, info.get('chapters')):
-            heading = f'### {format_clock(start)}' + (f' {chapter}' if chapter else '')
-            out += [heading, '']
+        sections = _sections(segments, info.get('chapters'))
+        for start, chapter, paras in sections:
+            if len(sections) > 1:
+                out += [f'## {format_clock(start)}' + (f' {chapter}' if chapter else ''), '']
             for p in paras:
                 out += [p, '']
+    elif transcript_source.startswith('语音识别'):
+        out += ['（视频里没有识别到清楚的人声，可能是纯音乐）', '']
     else:
         out += ['（没有获取到字幕，也没有进行语音识别）', '']
+
+    desc = _description_block(info, title)
+    if desc:
+        out += ['# 简介', '', *desc, '']
 
     out += [MY_NOTES_HEADING, '', (my_notes or MY_NOTES_TEMPLATE).rstrip(), '']
     return '\n'.join(out)
 
 
 # ---------------------------------------------------------------- 素材库索引
+#
+# library.jsonl（去重记录，机器用）放在库外的 data_dir；索引.md 放在素材库根目录，
+# 每次写入时按 ck_id 扫描素材库重新生成链接，笔记在素材库里挪动、改名后索引仍然点得开。
 
 INDEX_JSONL = 'library.jsonl'
 INDEX_MD = '索引.md'
@@ -203,8 +222,8 @@ def _cell(text) -> str:
     return str(text).replace('|', '\\|').replace('\n', ' ')
 
 
-def load_index(root: Path) -> list[dict]:
-    path = root / INDEX_JSONL
+def load_index(data_root: Path) -> list[dict]:
+    path = data_root / INDEX_JSONL
     if not path.is_file():
         return []
     items = []
@@ -217,24 +236,23 @@ def load_index(root: Path) -> list[dict]:
     return items
 
 
-def find_in_index(root: Path, key: str) -> dict | None:
-    for item in reversed(load_index(root)):
+def find_in_index(data_root: Path, key: str) -> dict | None:
+    for item in reversed(load_index(data_root)):
         if item.get('key') == key:
             return item
     return None
 
 
-def save_index(root: Path, items: list[dict]) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    (root / INDEX_JSONL).write_text(
+def save_index(data_root: Path, items: list[dict]) -> None:
+    data_root.mkdir(parents=True, exist_ok=True)
+    (data_root / INDEX_JSONL).write_text(
         ''.join(json.dumps(i, ensure_ascii=False) + '\n' for i in items), encoding='utf-8')
-    write_index_md(root, items)
 
 
-def add_to_index(root: Path, entry: dict) -> None:
-    items = [i for i in load_index(root) if i.get('key') != entry['key']]
+def add_to_index(data_root: Path, entry: dict) -> None:
+    items = [i for i in load_index(data_root) if i.get('key') != entry['key']]
     items.append(entry)
-    save_index(root, items)
+    save_index(data_root, items)
 
 
 def _short_source(source: str) -> str:
@@ -247,12 +265,21 @@ def _short_source(source: str) -> str:
     return source or '无'
 
 
-def write_index_md(root: Path, items: list[dict]) -> None:
-    lines = ['# 素材库索引', '', f'共 **{len(items)}** 条，最新采集的在最上面。', '',
-             '| 采集日期 | 平台 | 标题 | 作者 | 时长 | 文字 |', '|---|---|---|---|---|---|']
+def write_index_md(library: Path, items: list[dict], notes: dict[str, Path]) -> None:
+    """notes：{ck_id: 笔记路径}，由 vault.scan_notes 得到。找不到笔记的记录照常列出，标“不在素材库”。"""
+    present = [i for i in items if i.get('key') in notes]
+    lines = ['# 素材库索引', '',
+             f'共 **{len(present)}** 条，最新采集的在最上面。本文件由 CreatorKit 自动生成，手动修改会被覆盖。', '',
+             '| 采集日期 | 平台 | 标题 | 博主 | 时长 | 文字 |', '|---|---|---|---|---|---|']
     for i in sorted(items, key=lambda x: x.get('collected_at', ''), reverse=True):
-        link = (Path(i['folder']) / 'note.md').as_posix()
+        note = notes.get(i.get('key'))
+        title = _cell(note.stem if note else i.get('title', ''))
+        if note:
+            cell = f'[{title}](<{note.relative_to(library).as_posix()}>)'
+        else:
+            cell = f'{title}（不在素材库）'
         lines.append(f'| {i.get("collected_at", "")[:10]} | {_cell(platform_name(i.get("platform") or ""))} '
-                     f'| [{_cell(i.get("title", ""))}](<{link}>) | {_cell(i.get("uploader", ""))} '
+                     f'| {cell} | {_cell(i.get("uploader", ""))} '
                      f'| {i.get("duration", "")} | {_short_source(i.get("source", ""))} |')
-    (root / INDEX_MD).write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    library.mkdir(parents=True, exist_ok=True)
+    (library / INDEX_MD).write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')

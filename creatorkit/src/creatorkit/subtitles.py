@@ -220,6 +220,39 @@ def merge_duplicates(segments: list[Segment]) -> list[Segment]:
     return out
 
 
+# ---------------------------------------------------------------- 语音识别的“幻听”
+#
+# Whisper 在纯音乐、静音片段上常会编出训练数据里的字幕署名、频道口播，视频里其实没人说。
+# 这里只收录这类固定套话，不按“谢谢观看”这种真人也会说的话去删。
+
+_HALLUCINATIONS = [re.compile(p) for p in (
+    r'(?:中文)?(?:字幕|词曲|作词|作曲)(?:志愿者)?[\s，,：:、]*(?:李宗盛|杨茜茜)',
+    r'(?:中文)?字幕志愿者',
+    r'请不吝点赞[\s，,、]*订阅[\s，,、]*转发[\s，,、]*打赏支持明镜与点点栏目',
+    r'明镜需要您的支持[\s，,、]*欢迎订阅明镜',
+    r'字幕由\s*Amara\.org\s*社区提供',
+    r'优优独播剧场\s*[-—]*\s*YoYo Television Series Exclusive',
+    r'^\s*李宗盛\s*[。.]?\s*$',
+)]
+_PUNCT_ONLY = re.compile(r'^[\s，,。.、；;：:！!？?…\-—]*$')
+
+
+def drop_hallucinations(segments: list[Segment]) -> list[Segment]:
+    """删掉语音识别编出来的固定套话；删完只剩标点的句子整句去掉。"""
+    out: list[Segment] = []
+    for seg in segments:
+        text = seg.text
+        for pattern in _HALLUCINATIONS:
+            text = pattern.sub('', text)
+        if text != seg.text:
+            text = re.sub(r'[，,、；;：:]\s*(?=[。.！!？?]|$)', '', text)  # 删完留下的悬空逗号
+            text = re.sub(r'^[，,、；;：:。.\s]+', '', text).strip()
+        if _PUNCT_ONLY.match(text):
+            continue
+        out.append(dataclasses.replace(seg, text=text))
+    return out
+
+
 # ---------------------------------------------------------------- 语音识别结果重新断句
 
 _STRONG = tuple('。！？!?….')

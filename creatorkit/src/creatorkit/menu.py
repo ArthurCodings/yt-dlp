@@ -57,9 +57,17 @@ def _read_block() -> str | None:
 
 
 def _open(path: Path) -> None:
+    """笔记在 Obsidian 库里就用 Obsidian 打开，否则用资源管理器打开。"""
     try:
-        if sys.platform == 'win32' and not os.environ.get('CK_NO_OPEN'):
-            os.startfile(path)  # 用资源管理器打开文件夹
+        if sys.platform != 'win32' or os.environ.get('CK_NO_OPEN'):
+            return
+        from urllib.parse import quote
+
+        from .vault import find_vault_root
+        if path.suffix == '.md' and find_vault_root(path.parent):
+            os.startfile('obsidian://open?path=' + quote(str(path.resolve()), safe=''))
+        else:
+            os.startfile(path)
     except OSError:
         pass
 
@@ -105,7 +113,7 @@ def run_menu() -> int:
             print(f'\n完成：成功 {len(ok)} 条，失败 {len(failed)} 条')
             for r in failed:
                 print(f'  ✗ {r.url}\n    {r.error}')
-            folders += [r.folder for r in ok if r.folder]
+            folders += [r.note or r.folder for r in ok if r.note or r.folder]
 
         if files:
             from .cli import main as cli_main
@@ -113,11 +121,12 @@ def run_menu() -> int:
             folders += [f.parent for f in files]
 
         if len(folders) == 1:
-            print(f'\n已打开结果文件夹：{folders[0]}')
+            print(f'\n已打开：{folders[0]}')
             _open(folders[0])
         elif folders:
-            print(f'\n已打开素材库（索引.md 里有全部记录）：{library}')
-            _open(library)
+            index = library / '索引.md'
+            print(f'\n已打开素材库索引（全部记录都在里面）：{index}')
+            _open(index if index.is_file() else library)
 
         print('\n' + '-' * 60)
         print('继续采集就粘贴下一个链接；不用了直接关闭窗口。')

@@ -1,4 +1,8 @@
-"""核心流程：解析链接 → 选字幕 → 下载 → (语音识别) → 写字幕/全文/笔记 → 更新索引。"""
+"""核心流程：解析链接 → 选字幕 → 下载 → (语音识别) → 写字幕/全文/笔记 → 更新索引。
+
+机器用的文件（元数据、字幕、逐句数据、去重记录）放在 data_dir/<平台>/<作品ID>/；
+Obsidian 库里只放笔记和视频：素材库/<博主>/<标题>.md + assets/<标题>/file-时间戳.mp4。
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ import dataclasses
 import datetime as dt
 import itertools
 import re
+import shutil
 import sys
 from glob import escape as glob_escape
 from pathlib import Path
@@ -17,13 +22,17 @@ from .asr import Transcriber
 from .config import Config
 from .cookies import resolve_cookiefile
 from .douyin_browser import BrowserFetchError, BrowserUnavailable, extract_video_id, fetch_aweme_detail, is_douyin_url
-from .notes import add_to_index, display_title, extract_my_notes, find_in_index, render_note
+from .notes import (
+    add_to_index, author_name, display_title, extract_my_notes, extract_usage, find_in_index, load_index, render_note,
+    write_index_md,
+)
 from .subtitles import (
     Segment, choose_subtitle, format_clock, parse_subtitle_file, save_segments, to_plain_text, to_srt,
 )
 from .textconv import convert_segments
+from .vault import assets_dir, attachment_name, new_note_path, scan_notes
 
-FOLDER_TMPL = '%(extractor_key)s/%(upload_date>%Y-%m-%d|0000-00-00)s %(title).70B [%(id)s]'
+WORK_TMPL = '%(extractor_key)s/%(id)s'
 MEDIA_EXTS = {'mp4', 'mkv', 'webm', 'mov', 'flv', 'm4a', 'mp3', 'opus', 'ogg', 'flac', 'wav', 'aac', 'm4v'}
 SUB_FORMATS = 'json3/srt/vtt/ttml/srv3/srv1/best'
 
@@ -33,6 +42,7 @@ class ItemResult:
     url: str
     ok: bool
     folder: Path | None = None
+    note: Path | None = None
     title: str | None = None
     source: str | None = None
     skipped: bool = False
@@ -50,7 +60,8 @@ class Pipeline:
         self.cfg = cfg
         self.log = log
         self.force = force
-        self.root = Path(cfg.output_dir).expanduser().resolve()
+        self.root = Path(cfg.output_dir).expanduser().resolve()   # 素材库（Obsidian 库里）
+        self.data = cfg.data_root().resolve()                      # 机器数据（库外）
         self._transcriber: Transcriber | None = None
         self._cookiefile: str | None = None
 
@@ -166,7 +177,8 @@ class Pipeline:
                 if skipped := self._skip_existing(f'Douyin:{video_id}', url):
                     return skipped
                 detail = fetch_aweme_detail(video_id, probe.params.get('cookiefile'),
-                                            headless=self.cfg.browser_headless, log=self.log)
+                                            headless=self.cfg.browser_headless, log=self.log,
+                                            profile_dir=self.cfg.data_root() / 'browser-profile')
                 ie = probe.get_info_extractor('Douyin')
                 parsed = ie._parse_aweme_video_app(detail)
                 # 抖音 CDN 校验 Referer，不带会 403
@@ -183,12 +195,17 @@ class Pipeline:
     # ------------------------------------------------------------ 单条视频
 
     def _skip_existing(self, key: str, url: str, title: str | None = None) -> ItemResult | None:
-        existing = find_in_index(self.root, key)
-        if existing and not self.force and (self.root / existing['folder'] / 'note.md').is_file():
-            self.log(f'  已采集过，跳过（加 --force 可重新采集）：{existing["folder"]}')
-            return ItemResult(url, True, self.root / existing['folder'], title or existing.get('title'),
-                              existing.get('source'), skipped=True)
-        return None
+        """索引里有记录、且素材库里还找得到这篇笔记（按 ck_id 找，挪动、改名都不影响）才跳过。"""
+        existing = find_in_index(self.data, key)
+        if not existing or self.force:
+            return None
+        note = scan_notes(self.root).get(key)
+        if note is None:
+            self.log('  采集记录还在，但素材库里找不到这篇笔记（可能删了或移出了素材库），重新采集')
+            return None
+        self.log(f'  已采集过，跳过（加 --force 可重新采集）：{note.relative_to(self.root)}')
+        return ItemResult(url, True, note.parent, note, title or existing.get('title'), existing.get('source'),
+                          skipped=True)
 
     def _process_video(self, probe: YoutubeDL, info: dict, url: str) -> ItemResult:
         cfg = self.cfg
@@ -199,7 +216,7 @@ class Pipeline:
         if skipped := self._skip_existing(key, url, title):
             return skipped
 
-        folder = Path(probe.prepare_filename(info, outtmpl=str(self.root / FOLDER_TMPL)))
+        folder = Path(probe.prepare_filename(info, outtmpl=str(self.data / WORK_TMPL)))
         folder.mkdir(parents=True, exist_ok=True)
 
         choice = None if cfg.asr == 'always' else choose_subtitle(info, cfg.prefer_langs)
@@ -245,40 +262,52 @@ class Pipeline:
             source = f'语音识别（{cfg.model}，{lang}）'
 
         segments = convert_segments(segments, cfg.script)
-        files: dict[str, str] = {}
-        if media_file and media_file.exists() and not (downloaded_for_asr and cfg.mode == 'text' and not cfg.keep_audio):
-            files['视频' if media_file.suffix.lstrip('.') in {'mp4', 'mkv', 'webm', 'mov', 'flv', 'm4v'} else '音频'] = media_file.name
         if segments:
             (folder / 'transcript.srt').write_text(to_srt(segments), encoding='utf-8-sig')
             (folder / 'transcript.txt').write_text(to_plain_text(segments), encoding='utf-8')
             save_segments(segments, folder / 'transcript.json')
-            files['字幕'] = 'transcript.srt'
-            files['全文'] = 'transcript.txt'
-        cover = next((f for f in sorted(folder.glob('cover.*'))
-                      if f.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp')), None)
-        if cover:
-            files['封面'] = cover.name
-        note_path = folder / 'note.md'
-        my_notes = extract_my_notes(note_path.read_text(encoding='utf-8')) if note_path.is_file() else None
-        note_path.write_text(render_note(info, segments, source, files, my_notes), encoding='utf-8')
 
-        if downloaded_for_asr and cfg.mode == 'text' and not cfg.keep_audio and media_file and media_file.exists():
+        # ---- 写进 Obsidian 库：已有笔记（重新采集）就原地更新，保留“我的笔记”
+        previous = find_in_index(self.data, key) or {}
+        note = scan_notes(self.root).get(key) or new_note_path(self.root, author_name(info), display_title(info))
+        adir = assets_dir(note)
+        old_text = note.read_text(encoding='utf-8') if note.is_file() else ''
+        my_notes, usage = extract_my_notes(old_text), extract_usage(old_text)
+        old_media = previous.get('media') or ''
+        media_name = old_media if old_media and (adir / old_media).is_file() else None
+
+        keep_media = media_file and media_file.exists() and not (downloaded_for_asr and cfg.mode == 'text')
+        if keep_media:
+            adir.mkdir(parents=True, exist_ok=True)
+            if media_name:
+                (adir / media_name).unlink()
+            media_name = attachment_name(media_file.suffix, adir)
+            shutil.move(str(media_file), str(adir / media_name))
+        elif downloaded_for_asr and media_file and media_file.exists() and not cfg.keep_audio:
             media_file.unlink()
 
-        add_to_index(self.root, {
+        note.parent.mkdir(parents=True, exist_ok=True)
+        collected_at = dt.datetime.now().strftime('%Y-%m-%d %H:%M')
+        note.write_text(render_note(info, segments, source, media_name, my_notes, collected_at, key, usage),
+                        encoding='utf-8', newline='\n')
+
+        add_to_index(self.data, {
             'key': key,
-            'folder': folder.relative_to(self.root).as_posix(),
+            'note': note.relative_to(self.root).as_posix(),
+            'media': media_name or '',
+            'data': folder.relative_to(self.data).as_posix(),
             'title': display_title(info),
-            'uploader': info.get('uploader') or info.get('channel') or '',
+            'uploader': author_name(info) or '',
             'platform': info.get('extractor_key'),
             'url': info.get('webpage_url') or url,
             'duration': format_clock(info['duration']) if info.get('duration') else '',
             'source': source,
             'mode': cfg.mode,
-            'collected_at': dt.datetime.now().strftime('%Y-%m-%d %H:%M'),
+            'collected_at': collected_at,
         })
-        self.log(f'  ✓ 完成（{source}，{len(segments)} 句）→ {folder}')
-        return ItemResult(url, True, folder, title, source)
+        write_index_md(self.root, load_index(self.data), scan_notes(self.root))
+        self.log(f'  ✓ 完成（{source}，{len(segments)} 句）→ {note}')
+        return ItemResult(url, True, note.parent, note, title, source)
 
     def _download(self, probe: YoutubeDL, info: dict, params: dict) -> None:
         with YoutubeDL(params) as ydl:

@@ -4,7 +4,7 @@ import pytest
 
 from creatorkit.cli import build_parser
 from creatorkit.config import load_config
-from creatorkit.notes import INDEX_MD, add_to_index, find_in_index, load_index
+from creatorkit.notes import INDEX_MD, add_to_index, find_in_index, load_index, write_index_md
 from creatorkit.pipeline import _explain_error, _find_media, parse_browser_spec
 from creatorkit.subtitles import Segment
 from creatorkit.textconv import convert_segments, convert_text
@@ -58,15 +58,39 @@ def test_config_rejects_bad_values(tmp_path: Path):
 
 
 def test_index(tmp_path: Path):
-    add_to_index(tmp_path, {'key': 'A:1', 'folder': 'A/x', 'title': 't1', 'collected_at': '2026-01-01 00:00'})
-    add_to_index(tmp_path, {'key': 'A:2', 'folder': 'A/y z', 'title': 't2', 'collected_at': '2026-01-02 00:00'})
-    add_to_index(tmp_path, {'key': 'A:1', 'folder': 'A/x', 'title': 't1-new', 'collected_at': '2026-01-03 00:00'})
-    assert [i['title'] for i in load_index(tmp_path)] == ['t2', 't1-new']
-    assert find_in_index(tmp_path, 'A:1')['title'] == 't1-new'
-    assert find_in_index(tmp_path, 'nope') is None
-    md = (tmp_path / INDEX_MD).read_text(encoding='utf-8')
-    assert md.index('t1-new') < md.index('t2')
-    assert '(<A/y z/note.md>)' in md
+    data, library = tmp_path / 'data', tmp_path / 'lib'
+    add_to_index(data, {'key': 'A:1', 'title': 't1', 'collected_at': '2026-01-01 00:00'})
+    add_to_index(data, {'key': 'A:2', 'title': 't2', 'collected_at': '2026-01-02 00:00'})
+    add_to_index(data, {'key': 'A:1', 'title': 't1-new', 'collected_at': '2026-01-03 00:00'})
+    assert [i['title'] for i in load_index(data)] == ['t2', 't1-new']
+    assert find_in_index(data, 'A:1')['title'] == 't1-new'
+    assert find_in_index(data, 'nope') is None
+    assert not (data / INDEX_MD).exists()  # 索引.md 不写在 data_dir
+    write_index_md(library, load_index(data), {'A:1': library / 'B' / 'y z.md', 'A:2': library / 't2.md'})
+    md = (library / INDEX_MD).read_text(encoding='utf-8')
+    assert md.index('y z') < md.index('t2')
+    assert '[y z](<B/y z.md>)' in md
+
+
+def test_vault_names(tmp_path: Path):
+    import datetime as dt
+
+    from creatorkit.vault import attachment_name, find_vault_root, new_note_path, safe_name
+    assert safe_name('a/b:c?"d"#e|f[g]') == 'a／b：c？＂d＂-e｜f【g】'
+    assert safe_name('  ...  ') == '未命名'
+    assert len(safe_name('长' * 100)) == 60
+    t = dt.datetime(2026, 11, 22, 10, 30, 12, 345000)
+    assert attachment_name('.mp4', now=t) == 'file-20261122103012345.mp4'
+    (tmp_path / 'file-20261122103012345.mp4').write_bytes(b'')
+    assert attachment_name('mp4', tmp_path, now=t) == 'file-20261122103012346.mp4'
+    first = new_note_path(tmp_path, '水球泡', '聊聊流量')
+    assert first == tmp_path / '水球泡' / '聊聊流量.md'
+    first.parent.mkdir()
+    first.write_text('', encoding='utf-8')
+    assert new_note_path(tmp_path, '水球泡', '聊聊流量').name == '聊聊流量 2.md'
+    assert new_note_path(tmp_path, None, 'x').parent.name == '未知博主'
+    (tmp_path / '.obsidian').mkdir()
+    assert find_vault_root(tmp_path / '水球泡') == tmp_path
 
 
 def test_find_media(tmp_path: Path):
