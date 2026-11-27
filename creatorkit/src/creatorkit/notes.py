@@ -270,21 +270,69 @@ def _short_source(source: str) -> str:
     return source or '无'
 
 
+BASE_FILE = '素材库.base'
+
+
+def _base_yaml(folder: str) -> str:
+    """Obsidian 数据库视图（核心插件“Bases”）：可筛选、排序、分组、搜索。
+    只在文件不存在时生成，用户在 Obsidian 里改过的视图不会被覆盖。"""
+    cols = '[file.name, note.author, note.platform, note.用途, note.tags, note.duration, note.collected]'
+    view = lambda name, extra: (f'  - type: table\n    name: {name}\n    order: {cols}\n'
+                                f'    sort:\n      - property: note.collected\n        direction: DESC\n{extra}')
+    group = lambda prop, d='ASC': f'    groupBy:\n      property: {prop}\n      direction: {d}\n'
+    return (
+        'filters:\n  and:\n'
+        f'    - file.inFolder({json.dumps(folder, ensure_ascii=False)})\n'
+        f'    - file.hasProperty("{ID_FIELD}")\n'
+        'formulas:\n  月份: note.collected.slice(0, 7)\n'
+        'properties:\n'
+        '  file.name:\n    displayName: 标题\n'
+        '  note.author:\n    displayName: 博主\n'
+        '  note.platform:\n    displayName: 平台\n'
+        '  note.tags:\n    displayName: 标签\n'
+        '  note.duration:\n    displayName: 时长\n'
+        '  note.collected:\n    displayName: 采集时间\n'
+        '  formula.月份:\n    displayName: 月份\n'
+        'views:\n'
+        + view('最新采集', '')
+        + view('按月份', group('formula.月份', 'DESC'))
+        + view('按博主', group('note.author'))
+        + view('按用途', group('note.用途'))
+        + view('按平台', group('note.platform'))
+    )
+
+
 def write_index_md(library: Path, items: list[dict], notes: dict[str, Path]) -> None:
-    """notes：{ck_id: 笔记路径}，由 vault.scan_notes 得到。找不到笔记的记录照常列出，标“不在素材库”。"""
-    present = [i for i in items if i.get('key') in notes]
+    """notes：{ck_id: 笔记路径}，由 vault.scan_notes 得到。笔记已被删掉的记录不再列出。
+
+    在 Obsidian 里：顶部嵌入 素材库.base（可筛选、分组、搜索）；
+    下面按月份分组列出，每月一个可折叠的小表，在别的编辑器里也能看。"""
+    from .vault import find_vault_root
+    present = sorted((i for i in items if i.get('key') in notes),
+                     key=lambda x: x.get('collected_at', ''), reverse=True)
+    vault = find_vault_root(library)
     lines = ['# 素材库索引', '',
-             f'共 **{len(present)}** 条，最新采集的在最上面。本文件由 CreatorKit 自动生成，手动修改会被覆盖。', '',
-             '| 采集日期 | 平台 | 标题 | 博主 | 时长 | 文字 |', '|---|---|---|---|---|---|']
-    for i in sorted(items, key=lambda x: x.get('collected_at', ''), reverse=True):
-        note = notes.get(i.get('key'))
-        title = _cell(note.stem if note else i.get('title', ''))
-        if note:
-            cell = f'[{title}](<{note.relative_to(library).as_posix()}>)'
-        else:
-            cell = f'{title}（不在素材库）'
-        lines.append(f'| {i.get("collected_at", "")[:10]} | {_cell(platform_name(i.get("platform") or ""))} '
-                     f'| {cell} | {_cell(i.get("uploader", ""))} '
-                     f'| {i.get("duration", "")} | {_short_source(i.get("source", ""))} |')
+             f'共 **{len(present)}** 条。本文件由 CreatorKit 自动生成，手动修改会被覆盖。', '']
+    if vault:
+        base = library / BASE_FILE
+        if not base.exists():
+            library.mkdir(parents=True, exist_ok=True)
+            folder = library.resolve().relative_to(vault.resolve()).as_posix()
+            base.write_text(_base_yaml(folder), encoding='utf-8', newline='\n')
+        lines += ['> [!tip] 怎么找', '> 下面的表格顶部可以切换视图（最新采集 / 按月份 / 按博主 / 按用途 / 按平台），'
+                  '点列名排序，右上角可以筛选和搜索。也可以单独打开 `素材库.base` 全屏看。', '',
+                  f'![[{BASE_FILE}]]', '']
+    month = None
+    for i in present:
+        m = (i.get('collected_at') or '')[:7] or '未知'
+        if m != month:
+            n = sum(1 for x in present if ((x.get('collected_at') or '')[:7] or '未知') == m)
+            lines += ['', f'## {m}（{n} 条）', '', '| 日期 | 标题 | 博主 | 平台 | 时长 |', '|---|---|---|---|---|']
+            month = m
+        note = notes[i['key']]
+        lines.append(f'| {i.get("collected_at", "")[5:10]} '
+                     f'| [{_cell(note.stem)}](<{note.relative_to(library).as_posix()}>) '
+                     f'| {_cell(i.get("uploader", ""))} | {_cell(platform_name(i.get("platform") or ""))} '
+                     f'| {i.get("duration", "")} |')
     library.mkdir(parents=True, exist_ok=True)
     (library / INDEX_MD).write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')

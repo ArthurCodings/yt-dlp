@@ -134,7 +134,7 @@ def test_rebuild_finds_note_after_it_was_moved(tmp_path: Path):
     assert '我自己写的想法' in text and '![](file-1.mp4)' in text and '能出彩的一个人。' in text
     assert load_index(data)[0]['note'] == '整理过/改过名.md'
     index = (library / INDEX_MD).read_text(encoding='utf-8')
-    assert '[改过名](<整理过/改过名.md>)' in index and 'gone（不在素材库）' in index
+    assert '[改过名](<整理过/改过名.md>)' in index and 'gone' not in index
     assert '共 **1** 条' in index
 
 
