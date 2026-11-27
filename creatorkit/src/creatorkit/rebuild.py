@@ -33,7 +33,7 @@ def _load_segments(folder: Path):
     return parse_subtitle_file(srt) if srt.is_file() else []  # 早期采集的没有 transcript.json
 
 
-def _write_note(note: Path, info: dict, segments, entry: dict, media: str | None, my_notes: str | None,
+def _write_note(note: Path, info: dict, segments, entry: dict, media: str | list[str] | None, my_notes: str | None,
                 usage: str | None = None) -> None:
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(render_note(info, segments, entry.get('source') or '无', media, my_notes,
@@ -68,7 +68,7 @@ def rebuild_library(library: Path, data: Path, log=print) -> tuple[int, int]:
         # 全文也按最新规则重新分段
         (folder / 'transcript.txt').write_text(to_plain_text(segments) if segments else '', encoding='utf-8')
         old_text = note.read_text(encoding='utf-8')
-        _write_note(note, info, segments, entry, entry.get('media') or None, extract_my_notes(old_text),
+        _write_note(note, info, segments, entry, entry.get('images') or entry.get('media') or None, extract_my_notes(old_text),
                     extract_usage(old_text))
         entry['title'] = display_title(info)
         entry['note'] = note.relative_to(library).as_posix()

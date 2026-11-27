@@ -63,9 +63,14 @@ def _open(path: Path) -> None:
             return
         from urllib.parse import quote
 
-        from .vault import find_vault_root
-        if path.suffix == '.md' and find_vault_root(path.parent):
-            os.startfile('obsidian://open?path=' + quote(str(path.resolve()), safe=''))
+        from .vault import find_vault_root, obsidian_vault_name
+        vault = find_vault_root(path.parent) if path.suffix == '.md' else None
+        if vault:
+            # 不用 ?path=：Obsidian 按大小写严格比对登记的库路径（如 E:\\deskData 和 E:\\DeskData），
+            # 对不上就报“Vault not found”。改用库名 + 库内相对路径，与盘符写法、大小写无关。
+            name = obsidian_vault_name(vault)
+            rel = path.resolve().relative_to(vault.resolve()).as_posix()
+            os.startfile(f'obsidian://open?vault={quote(name, safe="")}&file={quote(rel, safe="")}')
         else:
             os.startfile(path)
     except OSError:

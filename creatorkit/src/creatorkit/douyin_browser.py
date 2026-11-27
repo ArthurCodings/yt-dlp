@@ -15,6 +15,19 @@ DOUYIN_ID_RE = re.compile(r'(?:/video/|/note/|/share/video/|modal_id=)(\d{15,21}
 DETAIL_API = '/aweme/v1/web/aweme/detail/'
 
 
+def image_urls(detail: dict) -> list[str]:
+    """图文作品（抖音叫“图集/图文”）的每张图取一个下载地址；普通视频返回空列表。
+
+    图文作品的 video.play_addr 只是背景音乐，真正的内容在 images 里。
+    每张图的 url_list 里有 webp/jpeg 等几种格式，优先 jpeg（任何看图软件都能打开）。"""
+    urls = []
+    for img in detail.get('images') or []:
+        cands = [u for u in (img.get('url_list') or img.get('download_url_list') or []) if u]
+        if cands:
+            urls.append(next((u for u in cands if '.jpeg' in u or '.jpg' in u), cands[0]))
+    return urls
+
+
 class BrowserUnavailable(RuntimeError):
     pass
 

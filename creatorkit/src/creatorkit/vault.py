@@ -51,6 +51,23 @@ def attachment_name(ext: str, folder: Path | None = None, now: dt.datetime | Non
         now += dt.timedelta(milliseconds=1)
 
 
+def obsidian_vault_name(vault: Path) -> str:
+    """Obsidian 里这个库的名字：在 %APPDATA%/obsidian/obsidian.json 里按路径（不分大小写）
+    找到登记的库，取登记路径的文件夹名；找不到就用本地文件夹名。"""
+    import json
+    cfg = Path(os.environ.get('APPDATA', '')) / 'obsidian' / 'obsidian.json'
+    try:
+        vaults = json.loads(cfg.read_text(encoding='utf-8')).get('vaults') or {}
+    except (OSError, ValueError):
+        vaults = {}
+    target = os.path.normcase(os.path.normpath(str(vault.resolve())))
+    for v in vaults.values():
+        p = v.get('path') or ''
+        if p and os.path.normcase(os.path.normpath(p)) == target:
+            return Path(p).name
+    return vault.name
+
+
 def find_vault_root(path: Path) -> Path | None:
     """向上找带 .obsidian 的目录。"""
     for p in [path, *path.parents]:

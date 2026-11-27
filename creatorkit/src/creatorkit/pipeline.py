@@ -21,7 +21,9 @@ from yt_dlp.utils import DownloadError
 from .asr import Transcriber
 from .config import Config
 from .cookies import resolve_cookiefile
-from .douyin_browser import BrowserFetchError, BrowserUnavailable, extract_video_id, fetch_aweme_detail, is_douyin_url
+from .douyin_browser import (
+    BrowserFetchError, BrowserUnavailable, extract_video_id, fetch_aweme_detail, image_urls, is_douyin_url,
+)
 from .notes import (
     add_to_index, author_name, display_title, extract_my_notes, extract_usage, find_in_index, load_index, render_note,
     write_index_md,
@@ -186,6 +188,9 @@ class Pipeline:
                     fmt.setdefault('http_headers', {})['Referer'] = 'https://www.douyin.com/'
                 probe.add_default_extra_info(parsed, ie, f'https://www.douyin.com/video/{video_id}')
                 info = probe.process_ie_result(parsed, download=False)
+                images = image_urls(detail)
+                if images:
+                    return self._process_images(probe, info, url, images)
                 return self._process_video(probe, info, url)
         except (DownloadError, BrowserUnavailable, BrowserFetchError) as e:
             msg = _explain_error(str(e))
@@ -308,6 +313,81 @@ class Pipeline:
         write_index_md(self.root, load_index(self.data), scan_notes(self.root))
         self.log(f'  ✓ 完成（{source}，{len(segments)} 句）→ {note}')
         return ItemResult(url, True, note.parent, note, title, source)
+
+    def _process_images(self, probe: YoutubeDL, info: dict, url: str, images: list[str]) -> ItemResult:
+        """抖音图文作品：下载每张图放进库里，正文就是简介。不下载背景音乐，也不做语音识别。"""
+        key = f'{info.get("extractor_key")}:{info.get("id")}'
+        title = info.get('title') or info.get('id')
+        self.log(f'  标题：{title}')
+        self.log(f'  这是图文作品，共 {len(images)} 张图（背景音乐不保存，文字取自作品简介）')
+        if skipped := self._skip_existing(key, url, title):
+            return skipped
+
+        folder = Path(probe.prepare_filename(info, outtmpl=str(self.data / WORK_TMPL)))
+        img_dir = folder / 'images'
+        if img_dir.is_dir():
+            shutil.rmtree(img_dir)
+        img_dir.mkdir(parents=True)
+        files = []
+        for i, img_url in enumerate(images, 1):
+            data, ext = self._fetch_image(probe, img_url)
+            f = img_dir / f'{i:02d}.{ext}'
+            f.write_bytes(data)
+            files.append(f)
+        self.log(f'  已下载 {len(files)} 张图')
+
+        previous = find_in_index(self.data, key) or {}
+        note = scan_notes(self.root).get(key) or new_note_path(self.root, author_name(info), display_title(info), log=self.log)
+        adir = assets_dir(note)
+        old_text = note.read_text(encoding='utf-8') if note.is_file() else ''
+        my_notes, usage = extract_my_notes(old_text), extract_usage(old_text)
+        # 重新采集：先清掉旧附件（包括以前误存成视频的背景音乐）
+        for old in [previous.get('media') or '', *(previous.get('images') or [])]:
+            if old and (adir / old).is_file():
+                (adir / old).unlink()
+        adir.mkdir(parents=True, exist_ok=True)
+        names = []
+        for f in files:
+            name = attachment_name(f.suffix, adir)
+            shutil.copy2(f, adir / name)
+            names.append(name)
+
+        source = '图文作品（文字取自简介）'
+        collected_at = dt.datetime.now().strftime('%Y-%m-%d %H:%M')
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(render_note(info, [], source, names, my_notes, collected_at, key, usage),
+                        encoding='utf-8', newline='\n')
+        add_to_index(self.data, {
+            'key': key,
+            'note': note.relative_to(self.root).as_posix(),
+            'media': '',
+            'images': names,
+            'data': folder.relative_to(self.data).as_posix(),
+            'title': display_title(info),
+            'uploader': author_name(info) or '',
+            'platform': info.get('extractor_key'),
+            'url': info.get('webpage_url') or url,
+            'duration': '',
+            'source': source,
+            'mode': 'images',
+            'collected_at': collected_at,
+        })
+        write_index_md(self.root, load_index(self.data), scan_notes(self.root))
+        self.log(f'  ✓ 完成（图文，{len(names)} 张图）→ {note}')
+        return ItemResult(url, True, note.parent, note, title, source)
+
+    @staticmethod
+    def _fetch_image(probe: YoutubeDL, img_url: str) -> tuple[bytes, str]:
+        """下载一张图，返回（内容, 扩展名）。扩展名按服务器返回的类型定，抖音 CDN 要带 Referer。"""
+        from yt_dlp.networking import Request
+        with probe.urlopen(Request(img_url, headers={'Referer': 'https://www.douyin.com/'})) as resp:
+            data = resp.read()
+            ctype = (resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+        ext = {'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+               'image/heic': 'heic', 'image/gif': 'gif'}.get(ctype)
+        if not ext:
+            ext = 'webp' if data[8:12] == b'WEBP' else 'png' if data[:4] == b'\x89PNG' else 'jpg'
+        return data, ext
 
     def _download(self, probe: YoutubeDL, info: dict, params: dict) -> None:
         with YoutubeDL(params) as ydl:

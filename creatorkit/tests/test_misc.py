@@ -134,3 +134,17 @@ def test_error_hints():
 def test_cli_parser():
     args = build_parser().parse_args(['get', 'https://a', 'https://b', '-m', 'text', '--max', '3'])
     assert (args.urls, args.mode, args.max_items, args.keep_audio) == (['https://a', 'https://b'], 'text', 3, None)
+
+
+def test_obsidian_vault_name_ignores_path_case(tmp_path, monkeypatch):
+    """Obsidian 登记的路径和本地路径大小写不同时：按库名打开，不因大小写报找不到库。"""
+    import json
+    from creatorkit.vault import obsidian_vault_name
+    vault = tmp_path / 'MyVault'
+    vault.mkdir()
+    (tmp_path / 'obsidian').mkdir()
+    registered = str(vault).swapcase()
+    (tmp_path / 'obsidian' / 'obsidian.json').write_text(json.dumps({'vaults': {'x': {'path': registered}}}),
+                                                          encoding='utf-8')
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    assert obsidian_vault_name(vault) == 'mYvAULT'

@@ -103,7 +103,8 @@ def _front_matter(fields: dict) -> list[str]:
     return lines
 
 
-def _description_block(info: dict, title: str) -> list[str]:
+def _description_block(info: dict, title: str, fold: bool = True) -> list[str]:
+    """fold：长简介折叠起来。图文作品的简介就是正文，不折叠。"""
     desc = strip_hashtags((info.get('description') or '').strip())
     if not desc:
         return []
@@ -111,7 +112,7 @@ def _description_block(info: dict, title: str) -> list[str]:
     if not paras or (len(paras) == 1 and paras[0] == title):
         return []
     body = '\n\n'.join(paras)
-    if len(body) > 600 or len(paras) > 10:  # YouTube 等长简介：折叠
+    if fold and (len(body) > 600 or len(paras) > 10):  # YouTube 等长简介：折叠
         return ['<details>', '<summary>展开简介</summary>', '', body, '', '</details>']
     return [body]
 
@@ -163,17 +164,19 @@ def extract_usage(note_text: str) -> str | None:
     return None
 
 
-def render_note(info: dict, segments: list[Segment], transcript_source: str, media: str | None = None,
+def render_note(info: dict, segments: list[Segment], transcript_source: str, media: str | list[str] | None = None,
                 my_notes: str | None = None, collected_at: str | None = None, key: str | None = None,
                 usage: str | None = None) -> str:
     """笔记格式（沿用库里已有的写法）：属性区 → 视频（只写文件名）→ 视频原文 → 简介 → 我的笔记。不放封面。
 
-    usage：旧笔记里用户填过的“用途”（extract_usage 的结果），重新生成时原样保留。"""
+    usage：旧笔记里用户填过的“用途”（extract_usage 的结果），重新生成时原样保留。
+    media 是列表时为图文作品的多张图，依次嵌入，不写“视频原文”（正文就在简介里）。"""
+    is_images = isinstance(media, list)
     title = display_title(info)
     platform = platform_name(info)
     author = author_name(info)
     date = _fmt_date(info.get('upload_date'))
-    duration = format_clock(info['duration']) if info.get('duration') else None
+    duration = format_clock(info['duration']) if info.get('duration') and not is_images else None
     url = info.get('webpage_url') or info.get('original_url')
     tags = extract_tags(info)
     collected_at = collected_at or dt.datetime.now().strftime('%Y-%m-%d %H:%M')
@@ -184,11 +187,13 @@ def render_note(info: dict, segments: list[Segment], transcript_source: str, med
     })
     out.insert(-1, usage or f'{USAGE_FIELD}: []')  # 用途：个人成长 / 给周周 / 文案素材……自己填
     out.append('')
-    if media:
-        out += [f'![]({media})', '']
+    for m in (media if is_images else [media] if media else []):
+        out += [f'![]({m})', '']
 
-    out += [TRANSCRIPT_HEADING, '']
-    if segments:
+    if is_images:
+        pass
+    elif segments:
+        out += [TRANSCRIPT_HEADING, '']
         out += [f'*文字来源：{transcript_source}*', '']
         sections = _sections(segments, info.get('chapters'))
         for start, chapter, paras in sections:
@@ -197,13 +202,13 @@ def render_note(info: dict, segments: list[Segment], transcript_source: str, med
             for p in paras:
                 out += [p, '']
     elif transcript_source.startswith('语音识别'):
-        out += ['（视频里没有识别到清楚的人声，可能是纯音乐）', '']
+        out += [TRANSCRIPT_HEADING, '', '（视频里没有识别到清楚的人声，可能是纯音乐）', '']
     else:
-        out += ['（没有获取到字幕，也没有进行语音识别）', '']
+        out += [TRANSCRIPT_HEADING, '', '（没有获取到字幕，也没有进行语音识别）', '']
 
-    desc = _description_block(info, title)
+    desc = _description_block(info, title, fold=not is_images)
     if desc:
-        out += ['# 简介', '', *desc, '']
+        out += ['# 正文' if is_images else '# 简介', '', *desc, '']
 
     out += [MY_NOTES_HEADING, '', (my_notes or MY_NOTES_TEMPLATE).rstrip(), '']
     return '\n'.join(out)

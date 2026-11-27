@@ -76,3 +76,32 @@ def test_text_mode_puts_nothing_but_the_note_in_vault(tmp_path: Path, monkeypatc
         r = _pipeline(tmp_path, monkeypatch, mode='text')._process_video(probe, dict(INFO), INFO['webpage_url'])
     assert r.ok and '![](' not in r.note.read_text(encoding='utf-8')
     assert not (r.note.parent / 'assets').exists()
+
+
+def test_douyin_image_post_saves_pictures_not_background_music(tmp_path: Path, monkeypatch):
+    """图文作品：play_addr 只是背景音乐，要存的是 images 里的每张图；重新采集时清掉以前误存的音乐。"""
+    from creatorkit.douyin_browser import image_urls
+    detail = {'images': [{'url_list': ['https://a/1.webp', 'https://a/1.jpeg']}, {'url_list': ['https://a/2.webp']}]}
+    assert image_urls(detail) == ['https://a/1.jpeg', 'https://a/2.webp']
+    assert image_urls({'video': {}}) == []
+
+    library, data = tmp_path / '素材库', tmp_path / 'data'
+    monkeypatch.setattr(Pipeline, '_fetch_image', staticmethod(lambda probe, u: (u.encode(), u.rsplit('.', 1)[1])))
+    # 模拟旧版本把背景音乐当成视频存进了库里
+    old = library / 'assets' / '聊聊流量' / 'file-old.mp4'
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b'music')
+    data.mkdir()
+    (data / 'library.jsonl').write_text(f'{{"key": "{KEY}", "media": "file-old.mp4"}}\n', encoding='utf-8')
+    (library / '聊聊流量.md').write_text(f'---\nck_id: {KEY}\n---\n', encoding='utf-8')
+
+    with YoutubeDL({'quiet': True}) as probe:
+        r = _pipeline(tmp_path, monkeypatch, force=True)._process_images(
+            probe, dict(INFO, description='第一步……第二步……'), INFO['webpage_url'], image_urls(detail))
+    note = library / '聊聊流量.md'
+    assert r.ok and r.note == note and not old.exists()
+    names = load_index(data)[0]['images']
+    assert [(assets_dir(note) / n).read_bytes() for n in names] == [b'https://a/1.jpeg', b'https://a/2.webp']
+    text = note.read_text(encoding='utf-8')
+    assert all(f'![]({n})' in text for n in names)
+    assert '# 视频原文' not in text and 'duration:' not in text and '第一步' in text
