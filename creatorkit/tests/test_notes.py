@@ -8,7 +8,7 @@ from creatorkit.notes import (
 )
 from creatorkit.rebuild import migrate_legacy, rebuild_library
 from creatorkit.subtitles import Segment, save_segments, to_srt
-from creatorkit.vault import assets_dir, read_note_id, scan_notes
+from creatorkit.vault import assets_dir, month_folder, read_note_id, scan_notes
 
 DOUYIN = {
     'id': '7682768843856563519', 'extractor_key': 'Douyin', 'uploader': 'shuiqiupao68', 'channel': '水球泡',
@@ -161,7 +161,7 @@ def test_migrate_legacy(tmp_path: Path):
                       'platform': 'Douyin', 'source': '语音识别', 'collected_at': '2026-11-21 00:14'},
                      {'key': 'Youtube:x', 'folder': 'Youtube/x', 'title': 'test'}])
     assert migrate_legacy(old, library, data, [KEY], log=lambda *_: None) == (1, 0)
-    note = library / '成功唯一的燃料，是一段＂成功记忆＂.md'
+    note = month_folder(library) / '成功唯一的燃料，是一段＂成功记忆＂.md'
     assert note.is_file()
     text = note.read_text(encoding='utf-8')
     media = load_index(data)[0]['media']

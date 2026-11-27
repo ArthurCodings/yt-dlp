@@ -4,8 +4,9 @@
 
     素材库/
     ├── 索引.md
-    ├── 只采过一条的博主的视频标题.md       ← 博主只有一篇时直接放根目录
-    ├── assets/视频标题/file-时间戳.mp4
+    ├── 2026-11/                           ← 博主只有一篇时按采集的年月放
+    │   ├── 视频标题.md
+    │   └── assets/视频标题/file-时间戳.mp4
     └── 博主名/                            ← 同一博主有两篇及以上才建文件夹
         ├── 视频标题.md                     ← 笔记，正文用 ![](file-时间戳.mp4) 只写文件名引用
         └── assets/视频标题/file-时间戳.mp4
@@ -127,26 +128,41 @@ def move_note(note: Path, folder: Path) -> Path | None:
     return dst
 
 
+MONTH_RE = re.compile(r'\d{4}-\d{2}')
+
+
+def month_folder(library: Path, when: dt.datetime | None = None) -> Path:
+    """单篇笔记按采集年月归档：素材库/2026-11/。"""
+    return library / (when or dt.datetime.now()).strftime('%Y-%m')
+
+
+def single_notes(library: Path) -> list[Path]:
+    """还没进博主文件夹的单篇笔记：年月文件夹里的，以及早期留在根目录的。"""
+    folders = [library] + sorted(p for p in library.iterdir() if p.is_dir() and MONTH_RE.fullmatch(p.name)) \
+        if library.is_dir() else []
+    return [p for f in folders for p in sorted(f.glob('*.md')) if p.name != '索引.md']
+
+
 def author_folder(library: Path, author: str | None, log=None) -> Path:
-    """新笔记该放在哪：博主已有文件夹就放进去；根目录里已有这位博主的笔记（第二篇来了），
-    先建文件夹把那篇连同附件挪进去；否则（第一篇、或不知道博主）放素材库根目录。"""
+    """新笔记该放在哪：博主已有文件夹就放进去；年月文件夹里已有这位博主的笔记（第二篇来了），
+    先建博主文件夹把那篇连同附件挪进去；否则（第一篇、或不知道博主）放进本月的年月文件夹。"""
     if not author:
-        return library
+        return month_folder(library)
     folder = library / safe_name(author, 40)
     if folder.is_dir():
         return folder
-    same = [p for p in sorted(library.glob('*.md')) if read_note_field(p, 'author') == author]
+    same = [p for p in single_notes(library) if read_note_field(p, 'author') == author]
     for p in same:
         moved = move_note(p, folder)
         if log:
             log(f'  “{author}”有第二篇了，建文件夹并移入：{p.name}' if moved
                 else f'  “{author}”文件夹里已有同名笔记，{p.name} 留在原处')
-    return folder if same else library
+    return folder if same else month_folder(library)
 
 
 def new_note_path(library: Path, author: str | None, title: str, taken: set[Path] | None = None,
                   log=None) -> Path:
-    """博主只有一篇时放素材库根目录，两篇起放 素材库/博主/（见 author_folder）；
+    """博主只有一篇时放 素材库/年-月/，两篇起放 素材库/博主/（见 author_folder）；
     同名时加“ 2”“ 3”（与插件 duplicateNameSeparator 一致）。"""
     folder = author_folder(library, author, log)
     base = safe_name(title)
