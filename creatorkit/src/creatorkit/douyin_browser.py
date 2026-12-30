@@ -69,7 +69,17 @@ def load_cookies_for_playwright(cookiefile: str | None, domain: str = 'douyin.co
     return cookies
 
 
-CAPTCHA_SELECTOR = '[id*="captcha"], [class*="captcha"], iframe[src*="verify"]'
+CAPTCHA_SELECTOR = '[id*="captcha"]:visible, [class*="captcha"]:visible, iframe[src*="verify"]:visible'
+
+
+def unavailable_reason(data: dict) -> str | None:
+    """抖音明确说明作品看不了（私密、删除等）时返回原因。"""
+    detail = data.get('filter_detail')
+    if isinstance(detail, dict):
+        return detail.get('detail_msg') or detail.get('notice') or detail.get('filter_reason') or '作品无法查看'
+    if detail or data.get('status_code'):
+        return str(detail or data.get('status_msg') or data.get('status_code'))
+    return None
 
 
 def fetch_aweme_detail(video_id: str, cookiefile: str | None, *, headless: bool = True,
@@ -122,12 +132,22 @@ def fetch_aweme_detail(video_id: str, cookiefile: str | None, *, headless: bool 
                     return {}
 
             def has_captcha() -> bool:
-                return page.locator(CAPTCHA_SELECTOR).count() > 0
+                # 正常页面里也有隐藏的 captcha 元素，所以只认验证页标题和看得见的元素
+                return '验证码' in page.title() or page.locator(CAPTCHA_SELECTOR).count() > 0
+
+            def check_unavailable(data: dict) -> None:
+                if not data.get('aweme_detail') and (reason := unavailable_reason(data)):
+                    raise BrowserFetchError(f'抖音不让看这条作品：{reason}（重新导出 cookie 没有用）')
 
             data = open_page()
+            check_unavailable(data)
+            if not data and not has_captcha():
+                log('  页面没有返回数据，重试一次……')
+                data = open_page()
+                check_unavailable(data)
             if not data.get('aweme_detail') and has_captcha():
                 if headless:
-                    raise BrowserFetchError('抖音弹出了验证码。请加 --show-browser 重新运行，在弹出的窗口里手动完成验证')
+                    raise BrowserFetchError('抖音要求验证（验证码）。处理办法见 creatorkit 文件夹里的 使用说明.md「抖音要求验证」')
                 log(f'  抖音弹出了验证码，请在浏览器窗口里完成验证（最多等 {int(captcha_wait // 60)} 分钟）……')
                 waited = 0.0
                 while has_captcha() and waited < captcha_wait:
@@ -137,13 +157,13 @@ def fetch_aweme_detail(video_id: str, cookiefile: str | None, *, headless: bool 
                     raise BrowserFetchError('等待验证超时，验证码还在')
                 log('  验证完成，重新打开页面……')
                 data = open_page()
+                check_unavailable(data)
             detail = data.get('aweme_detail')
             if not detail:
                 if has_captcha():
                     raise BrowserFetchError('抖音又弹出了验证码，请稍后再试')
-                if data.get('filter_detail') or data.get('status_code'):
-                    raise BrowserFetchError(f'抖音返回：{data.get("filter_detail") or data.get("status_msg") or data}')
-                raise BrowserFetchError('没有拿到作品数据（作品可能已删除/私密，或 cookie 已过期，请重新导出 douyin.txt）')
+                raise BrowserFetchError('没有拿到作品数据，可能是网络问题，也可能是 cookie 过期。先隔几分钟再试；'
+                                        '还不行就按 creatorkit 文件夹里的 使用说明.md「更新 cookie」重新导出 douyin.txt')
             return detail
         finally:
             closer.close()

@@ -7,6 +7,7 @@ Obsidian 库里只放笔记和视频：素材库/<博主>/<标题>.md + assets/<
 from __future__ import annotations
 
 import dataclasses
+import io
 import datetime as dt
 import itertools
 import re
@@ -82,7 +83,10 @@ class Pipeline:
         if self.cfg.cookies:
             if self._cookiefile is None:
                 self._cookiefile = resolve_cookiefile(self.cfg.cookies)
-            p['cookiefile'] = self._cookiefile
+            # yt-dlp 关闭时会把 cookie 写回 cookiefile（丢掉一部分、混入下载时的新 cookie）。
+            # 每次给它一份内存副本，否则第二条抖音会带着残缺的 cookie 打开页面、触发验证码；
+            # 配置的是单个文件时，还会改坏用户自己导出的文件。
+            p['cookiefile'] = io.StringIO(Path(self._cookiefile).read_text(encoding='utf-8-sig'))
         if self.cfg.cookies_from_browser:
             p['cookiesfrombrowser'] = parse_browser_spec(self.cfg.cookies_from_browser)
         if self.cfg.proxy:
@@ -178,7 +182,7 @@ class Pipeline:
                     raise DownloadError('无法从链接中识别抖音作品 ID（目前支持视频作品）')
                 if skipped := self._skip_existing(f'Douyin:{video_id}', url):
                     return skipped
-                detail = fetch_aweme_detail(video_id, probe.params.get('cookiefile'),
+                detail = fetch_aweme_detail(video_id, self._cookiefile,
                                             headless=self.cfg.browser_headless, log=self.log,
                                             profile_dir=self.cfg.data_root() / 'browser-profile')
                 ie = probe.get_info_extractor('Douyin')

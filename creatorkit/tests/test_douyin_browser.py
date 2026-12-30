@@ -45,3 +45,11 @@ def test_load_cookies_for_playwright(tmp_path: Path):
 def test_show_browser_flag():
     assert build_parser().parse_args(['get', 'u', '--show-browser']).browser_headless is False
     assert build_parser().parse_args(['get', 'u']).browser_headless is None
+
+
+def test_unavailable_reason():
+    from creatorkit.douyin_browser import unavailable_reason
+    assert unavailable_reason({'filter_detail': {'detail_msg': '因作品权限设置，暂时无法查看'}, 'status_code': 0}) == \
+        '因作品权限设置，暂时无法查看'
+    assert unavailable_reason({'status_code': 8, 'status_msg': '未登录'}) == '未登录'
+    assert unavailable_reason({}) is None and unavailable_reason({'filter_detail': None, 'status_code': 0}) is None

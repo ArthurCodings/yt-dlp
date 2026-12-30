@@ -83,6 +83,7 @@ def run_menu() -> int:
     print('=' * 60)
     print('  CreatorKit 素材采集')
     print(f'  素材库：{library}')
+    print('  使用说明：creatorkit 文件夹里的 使用说明.md（怎么用、怎么更新 cookie）')
     print('=' * 60)
 
     while True:

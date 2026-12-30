@@ -34,3 +34,23 @@ def test_single_file_and_missing(tmp_path: Path):
     assert resolve_cookiefile(str(f)) == str(f)
     with pytest.raises(FileNotFoundError):
         resolve_cookiefile(str(tmp_path / 'nope'))
+
+
+@pytest.mark.parametrize('as_folder', [True, False])
+def test_ytdlp_never_changes_our_cookies(tmp_path: Path, as_folder):
+    """批量采集时每条都要用原始 cookie：yt-dlp 关闭时会改写 cookiefile，不能让它碰到原件。"""
+    from yt_dlp import YoutubeDL
+
+    from creatorkit.config import Config
+    from creatorkit.pipeline import Pipeline
+    d = tmp_path / 'cookies'
+    d.mkdir()
+    f = d / 'douyin.txt'
+    f.write_text(DOUYIN, encoding='utf-8')
+    p = Pipeline(Config(output_dir=str(tmp_path / 'o'), cookies=str(d if as_folder else f)))
+    for _ in range(2):
+        with YoutubeDL(p._base_params()) as ydl:
+            assert {c.name for c in ydl.cookiejar} == {'s_v_web_id', 'ttwid'}
+            ydl.cookiejar.clear()
+    assert f.read_text(encoding='utf-8') == DOUYIN
+    assert 's_v_web_id' in Path(p._cookiefile).read_text(encoding='utf-8')
